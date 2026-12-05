@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import calendar
+import hashlib
 import hmac
 import re
 import shlex
@@ -83,6 +86,7 @@ RUNNER_PATH = re.compile(r"^(chat/completions|completions|responses|embeddings|d
 PACKAGE_DIR = Path(__file__).resolve().parent
 QUOTE_TTL_SECONDS = 900
 HUB_ENROLLMENT_TTL_SECONDS = 7200
+ADMIN_SESSION_TTL_SECONDS = 43200
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -112,9 +116,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.relay = relay
     app.state.gateway = gateway
 
+    def valid_admin_session(token: str) -> bool:
+        try:
+            prefix, expires, signature = token.split(".")
+            if prefix != "aisess" or int(expires) <= time.time():
+                return False
+            expected = hmac.new(
+                configured.admin_token.encode(), f"{prefix}.{expires}".encode(), hashlib.sha256
+            ).digest()
+            supplied = base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4))
+            return hmac.compare_digest(expected, supplied)
+        except (ValueError, TypeError, binascii.Error):
+            return False
+
+    def issue_admin_session() -> tuple[str, int]:
+        expires = int(time.time()) + ADMIN_SESSION_TTL_SECONDS
+        payload = f"aisess.{expires}"
+        signature = hmac.new(
+            configured.admin_token.encode(), payload.encode(), hashlib.sha256
+        ).digest()
+        return f"{payload}.{base64.urlsafe_b64encode(signature).decode().rstrip('=')}", expires
+
     def require_admin(authorization: Annotated[str | None, Header()] = None) -> None:
         token = bearer_token(authorization)
-        if token is None or not hmac.compare_digest(token, configured.admin_token):
+        if token is None or not (
+            hmac.compare_digest(token, configured.admin_token) or valid_admin_session(token)
+        ):
             raise HTTPException(status_code=401, detail="valid admin bearer token required")
 
     def profile_for_key(authorization: str | None) -> dict[str, Any]:
@@ -143,6 +170,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     async def dashboard() -> str:
         return (PACKAGE_DIR / "static" / "dashboard.html").read_text(encoding="utf-8")
+
+    @app.post("/control/v1/login")
+    async def login(authorization: Annotated[str | None, Header()] = None) -> dict[str, Any]:
+        token = bearer_token(authorization)
+        if token is None or not hmac.compare_digest(token, configured.admin_token):
+            raise HTTPException(status_code=401, detail="valid admin bearer token required")
+        session_token, expires_at = issue_admin_session()
+        return {"token": session_token, "expires_at": expires_at}
 
     @app.get("/install/runner.py", response_class=PlainTextResponse)
     async def runner_source() -> str:

@@ -276,7 +276,7 @@
   <main>
     <section class="auth-gate" id="authGate">
       <h1>Your inference fleet, on one wire.</h1>
-      <p>Enter the control-plane admin token. It stays in this browser tab and is used only to read runner status or create a short-lived enrollment command.</p>
+      <p>Enter the control-plane admin token to open a 12-hour console session. The admin token is not saved in this browser tab.</p>
       <form class="auth-form" id="authForm">
         <input id="adminToken" type="password" autocomplete="off" spellcheck="false" placeholder="adm-…" aria-label="Admin token" required>
         <button class="button primary" type="submit">Open console</button>
@@ -382,7 +382,8 @@
   </dialog>
 
   <script>
-    const state = { token: sessionStorage.getItem("ai-router-admin-token") || "", timer: null };
+    sessionStorage.removeItem("ai-router-admin-token");
+    const state = { token: sessionStorage.getItem("ai-router-admin-session") || "", timer: null };
     const $ = (id) => document.getElementById(id);
     const authGate = $("authGate");
     const workspace = $("workspace");
@@ -469,7 +470,11 @@
     async function refreshRunners(showErrors = true) {
       try {
         const response = await fetch("/control/v1/runners", { headers: authHeaders() });
-        if (response.status === 401) throw new Error("The admin token was not accepted.");
+        if (response.status === 401) {
+          sessionStorage.removeItem("ai-router-admin-session");
+          state.token = "";
+          throw new Error("Your console session has expired. Sign in again.");
+        }
         if (!response.ok) throw new Error(`Status request failed (${response.status}).`);
         renderRunners(await response.json());
         $("lastRefresh").textContent = `signal ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
@@ -480,7 +485,7 @@
         refreshProfiles();
         refreshHub();
       } catch (error) {
-        if (showErrors) {
+        if (showErrors || !state.token) {
           $("authNotice").textContent = error.message;
           $("authNotice").classList.add("error");
           showAuth();
@@ -850,11 +855,23 @@
 
     $("authForm").addEventListener("submit", async (event) => {
       event.preventDefault();
-      state.token = $("adminToken").value.trim();
-      sessionStorage.setItem("ai-router-admin-token", state.token);
       $("authNotice").textContent = "Checking control-plane access…";
       $("authNotice").classList.remove("error");
-      await refreshRunners(true);
+      try {
+        const response = await fetch("/control/v1/login", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + $("adminToken").value.trim() }
+        });
+        if (!response.ok) throw new Error("Invalid admin token.");
+        const session = await response.json();
+        state.token = session.token;
+        sessionStorage.setItem("ai-router-admin-session", state.token);
+        $("adminToken").value = "";
+        await refreshRunners(true);
+      } catch (error) {
+        $("authNotice").textContent = error.message;
+        $("authNotice").classList.add("error");
+      }
     });
     $("enrollForm").addEventListener("submit", createEnrollment);
     $("deployForm").addEventListener("submit", requestQuote);
@@ -871,7 +888,7 @@
     });
     $("refreshButton").addEventListener("click", () => refreshRunners(true));
     $("forgetButton").addEventListener("click", () => {
-      sessionStorage.removeItem("ai-router-admin-token");
+      sessionStorage.removeItem("ai-router-admin-session");
       state.token = "";
       $("adminToken").value = "";
       showAuth();

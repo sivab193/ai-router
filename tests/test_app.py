@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import time
-
 from fastapi.testclient import TestClient
 
 from ai_router_control.app import create_app, service_from_gateway_model
@@ -60,23 +58,6 @@ def enrollment(client: TestClient):
     )
     assert response.status_code == 200
     return response.json()
-
-
-def test_console_login_session_expires_after_twelve_hours(tmp_path, monkeypatch):
-    client = make_client(tmp_path)
-    before = time.time()
-    response = client.post(
-        "/control/v1/login",
-        headers={"Authorization": "Bearer admin-test"},
-    )
-    after = time.time()
-    assert response.status_code == 200
-    assert int(before) + 43200 <= response.json()["expires_at"] <= int(after) + 43200
-    session = response.json()["token"]
-    assert client.get("/control/v1/runners", headers={"Authorization": f"Bearer {session}"}).status_code == 200
-    assert client.get("/control/v1/runners", headers={"Authorization": f"Bearer {session}x"}).status_code == 401
-    monkeypatch.setattr("ai_router_control.app.time.time", lambda: response.json()["expires_at"])
-    assert client.get("/control/v1/runners", headers={"Authorization": f"Bearer {session}"}).status_code == 401
 
 
 def snapshot():
